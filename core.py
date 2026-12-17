@@ -5,6 +5,8 @@ from collections import Counter, defaultdict
 from datetime import datetime
 from io import BytesIO
 from itertools import chain, islice
+from math import ceil
+from unicodedata import combining, east_asian_width
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from openpyxl import Workbook, load_workbook
@@ -17,7 +19,26 @@ headers = [
     "RO NUM", "REPAIR SITE", "VENDOR", "UNIT NUMBER", "FOLLOW UP ENTRY",
     "FOLLOWUP DATE BASED ON ENTRY", "CREATED BY",
 ]
-widths = [12.6328125, 12.7265625, 12.54296875, 15.90625, 18.81640625, 35.453125, 18.54296875]
+MIN_WIDTHS = (16, 17, 18, 19, 23, 39, 23)
+MAX_WIDTH = 60
+
+
+def _text_width(text):
+    """Estima el ancho en caracteres de Excel para la línea más larga."""
+    def line_width(line):
+        width = 0
+        for char in line:
+            if combining(char):
+                continue
+            if east_asian_width(char) in ("W", "F"):
+                width += 2
+            elif char in "MW@%":
+                width += 1.8
+            else:
+                width += 1.2 if char.isupper() else 1
+        return ceil(width)
+
+    return max((line_width(line) for line in text.expandtabs(4).splitlines()), default=0)
 
 
 class ReportError(ValueError):
@@ -108,6 +129,8 @@ def export(rows, separator=True):
     normal = Font(name="Calibri", size=11)
     red = Font(name="Calibri", size=11, color="FFFF0000")
     center = Alignment(horizontal="center")
+    wrapped = Alignment(horizontal="center", wrap_text=True)
+    widths = list(MIN_WIDTHS)
     row_number = 0
 
     def write(values, font):
@@ -122,6 +145,13 @@ def export(rows, separator=True):
                 cell.number_format = "m/d/yy h:mm"
             cell.font = font
             cell.alignment = center
+            if value is not None:
+                text = value.strftime("%m/%d/%y %H:%M") if isinstance(value, datetime) else str(value)
+                # Reserva espacio para la flecha del filtro en los encabezados.
+                needed = _text_width(text) + (5 if row_number == 1 else 3)
+                widths[j - 1] = max(widths[j - 1], min(needed, MAX_WIDTH))
+                if needed > MAX_WIDTH or "\n" in text or "\r" in text:
+                    cell.alignment = wrapped
 
     write(headers, normal)
     for group in ("INVALID", "VALID"):
