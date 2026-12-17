@@ -1,0 +1,27 @@
+# Datos locales, reportes y exportaciones
+*.[xX][lL][sS]*
+*.[cC][sS][vV]
+*.[zZ][iI][pP]
+*.tsv
+*.log
+*.pdf
+*.parquet
+*.sqlite*
+*.db
+data/
+downloads/
+reports/
+
+# Configuración local y credenciales
+.streamlit/secrets.toml
+.env
+.env.*
+*.pem
+*.key
+
+# Entornos de desarrollo
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.DS_Store

@@ -7,6 +7,10 @@ textColor = "#132C49"
 
 [server]
 maxUploadSize = 20
+disconnectedSessionTTL = 15
+
+[client]
+showErrorDetails = "none"
 
 [browser]
 gatherUsageStats = false

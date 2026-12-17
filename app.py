@@ -1,72 +1,108 @@
-import hashlib
 import re
+import unicodedata
+from functools import partial
+
 import streamlit as st
-from core import export, owner, package, read_report
+from streamlit.runtime.scriptrunner import get_script_run_ctx
 
-st.set_page_config(page_title="Follow-ups | C.R. England", page_icon=":material/assignment_turned_in:", layout="wide")
-st.html("""
-<style>
-.block-container{max-width:1020px;padding-top:4.5rem;padding-bottom:2rem}
-[data-testid="stHeader"]{background:transparent}
-[data-testid="stVerticalBlockBorderWrapper"],[data-testid="stLayoutWrapper"] > [data-testid="stVerticalBlock"][style*="border:"]{background:white}
-[data-testid="stFileUploaderDropzone"]{padding:1.55rem;border:1px dashed #90aac5;background:#f7faff}
-.eyebrow{font-size:12px;font-weight:750;letter-spacing:2px;color:#345478;display:flex;align-items:center;gap:12px}
-.mark{display:inline-block;width:29px;height:14px;transform:skew(-27deg);background:repeating-linear-gradient(90deg,#b62337 0 7px,transparent 7px 10px)}
-.headline{font-size:clamp(27px,4vw,38px);font-weight:750;letter-spacing:-1.2px;line-height:1.3;margin:12px 0 5px}
-.sub{color:#506883;font-size:15px;margin-bottom:12px}
-.numbers{display:grid;grid-template-columns:repeat(3,1fr);background:white;border:1px solid #dde5ef;border-radius:12px;padding:14px 0}
-.numbers div{padding:0 6%;border-left:1px solid #e3eaf3}
-.numbers div:first-child{border:none}
-.numbers span{font-size:12px;font-weight:600;color:#506883}
-.numbers strong{display:block;font-size:27px}
-</style>
-<div class="eyebrow"><i class="mark"></i>C.R. ENGLAND &nbsp; / &nbsp; ROAD SERVICE</div>
-<div class="headline">Reporte de follow-ups</div>
-<div class="sub">Sube la exportación de Orders Followup Hist Detail para preparar el Excel del equipo.</div>
-""")
-uploaded=st.file_uploader("Reporte original",type=["xlsx"],label_visibility="collapsed")
-if not uploaded:
-    st.session_state.pop("report",None)
-    st.caption("El archivo se procesa al cargarlo. Después puedes descargar todas las órdenes o elegir responsables.")
-    st.stop()
+from core import ReportError, export, owner, package, read_report
 
-raw=uploaded.getvalue()
-key=hashlib.sha256(raw).hexdigest()
-if st.session_state.get("report",(None,))[0]!=key:
-    st.session_state.pop("report",None)
+
+st.set_page_config(page_title="Road Service", page_icon=":material/table_view:", layout="wide")
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def alphabetic(name):
+    folded = unicodedata.normalize("NFKD", name.casefold().replace("ñ", "n~"))
+    key = "".join(c for c in folded if not unicodedata.combining(c))
+    return name == "(sin responsable)", key, name
+
+
+def uncheck():
+    for key in list(st.session_state):
+        if key.startswith("person_"):
+            st.session_state[key] = False
+
+
+def clear_session():
+    ctx = get_script_run_ctx()
+    if ctx is not None:
+        ctx.uploaded_file_mgr.remove_session_files(ctx.session_id)
+    next_id = st.session_state.get("upload_id", 0) + 1
+    st.session_state.clear()
+    st.session_state.upload_id = next_id
+
+
+def display_report(rows, file_id):
+    users = sorted({owner(values) for _, values in rows}, key=alphabetic)
+    left, right = st.columns([1, 1], gap="large")
+    chosen = []
+    with left:
+        st.subheader("Responsables", anchor=False)
+        with st.container(height=310 if len(users) > 8 else "content", border=True, gap=None):
+            for index, user in enumerate(users):
+                # Los nombres se muestran como texto, sin interpretar enlaces de Markdown.
+                label = re.sub(r"([^\w\s])", r"\\\1", user)
+                if st.checkbox(label, key=f"person_{file_id}_{index}", width="stretch"):
+                    chosen.append(user)
+        st.button("Quitar filtro", on_click=uncheck, disabled=not chosen, type="tertiary")
+
+    allowed = set(chosen)
+    filtered = [row for row in rows if owner(row[1]) in allowed] if chosen else rows
+    with right:
+        st.subheader("Descargas", anchor=False)
+        st.caption("Se incluyen solo los responsables marcados." if chosen
+                   else "Sin selección se incluye a todo el equipo.")
+        st.download_button(
+            "Descargar Excel filtrado" if chosen else "Descargar Excel completo",
+            partial(export, filtered),
+            file_name="fups_filtrado.xlsx" if chosen else "fups.xlsx", mime=XLSX,
+            type="primary", icon=":material/download:", width="stretch", on_click="ignore",
+        )
+        if len(chosen) != 1:
+            st.download_button(
+                "ZIP individual por responsable",
+                partial(package, filtered, chosen or users, "fups", True),
+                file_name="fups_individuales.zip", mime="application/zip",
+                icon=":material/folder_zip:", width="stretch", on_click="ignore",
+            )
+        st.button("Limpiar sesión", icon=":material/delete_sweep:", type="tertiary",
+                  on_click=clear_session, help="Quita el archivo y el filtro de esta sesión.")
+
+
+def main():
+    st.html("""
+    <style>
+    .block-container{max-width:960px;padding-top:4rem;padding-bottom:2rem}
+    [data-testid="stHeader"]{background:transparent}
+    [data-testid="stFileUploaderDropzone"]{padding:1.35rem;border:1px dashed #90aac5;background:#f7faff}
+    [data-testid="stCheckbox"]{min-height:2.1rem}
+    [data-testid="stCheckbox"] label{margin:0}
+    h1{font-size:clamp(28px,4vw,36px);letter-spacing:-1px;padding-bottom:0}
+    h3{font-size:1.1rem}
+    </style>
+    """)
+    st.title("Road Service", anchor=False)
+    uploaded = st.file_uploader(
+        "Sube tu Excel para darle formato", type=["xlsx"],
+        key=f"upload_{st.session_state.get('upload_id', 0)}", max_upload_size=20,
+    )
+    if uploaded is None:
+        st.session_state.pop("report", None)
+        return
+
     try:
-        _,items=read_report(raw)
-    except ValueError as exc:
+        if st.session_state.get("report", (None,))[0] != uploaded.file_id:
+            st.session_state.pop("report", None)
+            _, rows = read_report(uploaded.getvalue())
+            st.session_state.report = uploaded.file_id, rows
+        rows = st.session_state.report[1]
+    except ReportError as exc:
         st.error(str(exc))
-        st.stop()
     except Exception:
-        st.error("No pude leer este libro. Sube el .xlsx original sin contraseña.")
-        st.stop()
-    st.session_state.report=(key,items)
-rows=st.session_state.report[1]
-users=sorted({owner(v) for _,v in rows},key=str.casefold)
-with st.container(border=True):
-    chosen=st.multiselect("Responsables · CREATED BY",users,key="users_"+key,
-                          placeholder="Todo el equipo · escribe para buscar")
-    filtered=[r for r in rows if not chosen or owner(r[1]) in chosen]
-    invalid=sum(k=="INVALID" for k,_ in filtered)
-    st.html(f"""<div class="numbers">
-    <div><span>Órdenes</span><strong>{len(filtered)}</strong></div>
-    <div><span>INVALID</span><strong style="color:#b32436">{invalid}</strong></div>
-    <div><span>VALID</span><strong style="color:#08745b">{len(filtered)-invalid}</strong></div></div>""")
-    label="Descargar Excel filtrado" if chosen else "Descargar Excel completo"
-    suffix="_"+re.sub(r'[^\w.-]','_',chosen[0]) if len(chosen)==1 else "_seleccion" if chosen else ""
-    first,second=st.columns(2) if len(chosen)!=1 else (st,None)
-    first.download_button(label,export(filtered),"fups"+suffix+".xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        type="primary",icon=":material/download:",width="stretch",on_click="ignore")
-    if second:
-        second.download_button("ZIP individual por responsable",package(filtered,chosen or users,"fups",True),
-            "fups_individuales.zip",mime="application/zip",icon=":material/folder_zip:",width="stretch",on_click="ignore")
-    st.caption("El Excel incluye las órdenes visibles en la selección. Borra el filtro para volver al equipo completo.")
-with st.expander("Desglose por responsable"):
-    summary=[]
-    for user in chosen or users:
-        group=[k for k,v in rows if owner(v)==user]
-        summary.append({"CREATED BY":user,"INVALID":group.count("INVALID"),"VALID":group.count("VALID"),"Total":len(group)})
-    st.dataframe(summary,hide_index=True,width="stretch")
+        st.error("No se pudo leer el archivo. Usa el Excel original en formato .xlsx sin contraseña.")
+    else:
+        display_report(rows, uploaded.file_id)
+
+
+main()
